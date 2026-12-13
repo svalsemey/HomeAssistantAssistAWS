@@ -11,7 +11,7 @@ updates:
     allow:
       - dependency-type: all
     groups:
-      lambda-dependencies:  # test-dependencies for /tests
+      lambda-dependencies:
         patterns:
           - "*"
   - package-ecosystem: pip
@@ -23,7 +23,7 @@ updates:
     allow:
       - dependency-type: all
     groups:
-      lambda-dependencies:  # test-dependencies for /tests
+      lambda-dependencies:
         patterns:
           - "*"
   - package-ecosystem: github-actions
