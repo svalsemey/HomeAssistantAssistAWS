@@ -11,15 +11,8 @@ import logging
 import json
 import random
 import asyncio
-
-
-def pick_random_phrase(key):
-    """Pick a random phrase from a semicolon-separated locale string."""
-    raw = globals().get(key, "")
-    if not raw:
-        return ""
-    phrases = [p.strip() for p in raw.split(";") if p.strip()]
-    return random.choice(phrases) if phrases else raw
+import functools
+import unicodedata
 import uuid
 import requests
 import requests.exceptions
@@ -28,113 +21,241 @@ import ask_sdk_core.utils as ask_utils
 from ask_sdk_core.skill_builder import CustomSkillBuilder
 from ask_sdk_core.api_client import DefaultApiClient
 from ask_sdk_core.dispatch_components import AbstractRequestHandler, AbstractExceptionHandler
+from ask_sdk_core.handler_input import HandlerInput
+from ask_sdk_model import Response
 from ask_sdk_model.interfaces.alexa.presentation.apl import RenderDocumentDirective, ExecuteCommandsDirective, OpenUrlCommand
 from ask_sdk_model.services.directive import (
     SendDirectiveRequest, Header, SpeakDirective
 )
+from ask_sdk_model.ui import LinkAccountCard
+from collections.abc import Mapping
 from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import MappingProxyType
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
+from xml.sax.saxutils import escape, quoteattr
 
-# Load configurations and localization
-def load_config(file_name):
-    if str(file_name).endswith(".lang") and not os.path.exists(file_name):
-        file_name = "locale/en-US.lang"
-    try:
-        with open(file_name, encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if not line or '=' not in line:
-                    continue
-                name, value = line.split('=', 1)
-                # Store in global vars
-                globals()[name] = value
-    except Exception as e:
-        logger.error(f"Error loading file: {str(e)}")
+BASE_DIR = Path(__file__).resolve().parent
+LOCALE_DIR = BASE_DIR / "locale"
+DEFAULT_LOCALE = "en-US"
+LOCALE_NAME = re.compile(r"[a-z]{2}-[A-Z]{2}")
+# Locale files are plain data: these are the only keys read from them
+LOCALE_KEYS = frozenset({
+    "alexa_speak_error",
+    "alexa_speak_exit",
+    "alexa_speak_help",
+    "alexa_speak_next_message",
+    "alexa_speak_open_dashboard",
+    "alexa_speak_processing",
+    "alexa_speak_question",
+    "alexa_speak_timeout",
+    "alexa_speak_welcome_message",
+    "echo_screen_button_text",
+    "echo_screen_click_text",
+    "echo_screen_welcome_text",
+    "keywords_to_close_skill",
+    "keywords_to_open_dashboard",
+})
 
-# Initial config load
-load_config("locale/en-US.lang")
+# Characters kept in plain-text speech besides the letters, digits and spaces of any script
+SPEAKABLE_CHARACTERS = frozenset(".,;:!?'’\"«»()%°€$£+-/&\t\n\r")
+# SSML tags relayed to Alexa, each with the attributes kept on it: the tags Alexa supports,
+# except <audio> (plays remote content) and <speak> (added by the SDK)
+SSML_TAGS = MappingProxyType({
+    "amazon:domain": ("name",),
+    "amazon:effect": ("name",),
+    "amazon:emotion": ("name", "intensity"),
+    "break": ("strength", "time"),
+    "emphasis": ("level",),
+    "lang": ("xml:lang",),
+    "p": (),
+    "phoneme": ("alphabet", "ph"),
+    "prosody": ("rate", "pitch", "volume"),
+    "s": (),
+    "say-as": ("interpret-as", "format"),
+    "sub": ("alias",),
+    "voice": ("name",),
+    "w": ("role",),
+})
+SSML_MARKUP = re.compile(r"<[^>]*>")
+# Private URI the "amazon:" prefix is bound to while parsing; it never reaches the output
+AMAZON_NAMESPACE = "urn:alexa:ssml:amazon"
+SSML_PREFIXES = MappingProxyType({AMAZON_NAMESPACE: "amazon", "http://www.w3.org/XML/1998/namespace": "xml"})
+
+ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+# Seconds kept to build the Alexa response once Home Assistant has replied
+RESPONSE_MARGIN = 1.0
+# Time granted to a Home Assistant call when the Lambda context reports no deadline
+DEFAULT_TIMEOUT = 10.0
+
+
+def env_flag(name: str) -> bool:
+    """Read a boolean environment variable: only "true", in any letter case, enables it."""
+    return os.environ.get(name, "").strip().lower() == "true"
+
 
 # Log configuration
-debug = bool(os.environ.get('debug', False))
+debug = env_flag('debug')
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG if debug else logging.INFO)
 
+
+def load_home_assistant_url() -> str:
+    """Return the Home Assistant base URL, or an empty string unless it is a plain https:// URL."""
+    url = os.environ.get('home_assistant_url', "").strip().rstrip("/")
+    try:
+        parts = urlsplit(url)
+        is_valid = parts.scheme == "https" and bool(parts.hostname) and not (
+            parts.username or parts.password or parts.query or parts.fragment
+        )
+    except ValueError:
+        is_valid = False
+    if url and not is_valid:
+        logger.error("Ignoring 'home_assistant_url': an https:// URL without credentials, query or fragment is required.")
+    return url if is_valid else ""
+
+
+def load_assist_input_entity() -> str:
+    """Return the entity holding the conversation starter prompt, or an empty string if it is not an entity ID."""
+    entity = os.environ.get('assist_input_entity', "input_text.assistant_input").strip()
+    if ENTITY_ID.fullmatch(entity):
+        return entity
+    logger.error("Ignoring 'assist_input_entity': an entity ID such as input_text.assistant_input is required.")
+    return ""
+
+
+def read_locale_file(locale: str) -> dict[str, str]:
+    """Read the known keys of a locale file; any other key is reported and ignored."""
+    entries = {}
+    try:
+        with (LOCALE_DIR / f"{locale}.lang").open(encoding='utf-8') as f:
+            for line in f:
+                name, separator, value = line.strip().partition('=')
+                if not separator:
+                    continue
+                if name in LOCALE_KEYS:
+                    entries[name] = value
+                else:
+                    logger.warning("Ignoring unknown key %r in locale %s", name, locale)
+    except (OSError, UnicodeError) as e:
+        logger.error("Error loading locale %s: %s", locale, e)
+    return entries
+
+
+@functools.lru_cache(maxsize=None)
+def load_locale(locale: str) -> Mapping[str, str]:
+    """Return the read-only strings of a locale, completed with the default locale for missing keys."""
+    fallback = dict.fromkeys(LOCALE_KEYS, "") if locale == DEFAULT_LOCALE else load_locale(DEFAULT_LOCALE)
+    return MappingProxyType({**fallback, **read_locale_file(locale)})
+
+
 # Thread pool max workers
 executor = ThreadPoolExecutor(max_workers=5)
-# Note: config.cfg stores values as strings; we'll normalize expected boolean
-# flags to lowercase strings ("true"/"false") and compare explicitly.
-# Globals for conversation
-conversation_id = None
-last_interaction_date = None
-is_apl_supported = False
-account_linking_token = None
-user_locale = "US"  # Default locale
-home_assistant_url = os.environ.get('home_assistant_url', "").strip("/")
+# Environment variables are read once; boolean flags are enabled by the value "true" only
+home_assistant_url = load_home_assistant_url()
 apl_document_token = str(uuid.uuid4())
-assist_input_entity = os.environ.get('assist_input_entity', "input_text.assistant_input")
+assist_input_entity = load_assist_input_entity()
 home_assistant_agent_id = os.environ.get('home_assistant_agent_id', None)
 home_assistant_language = os.environ.get('home_assistant_language', None)
-home_assistant_room_recognition = str(os.environ.get('home_assistant_room_recognition', 'False')).lower()
-home_assistant_kioskmode = str(os.environ.get('home_assistant_kioskmode', 'False')).lower()
-ask_for_further_commands = str(os.environ.get('ask_for_further_commands', 'False')).lower()
-suppress_greeting = str(os.environ.get('suppress_greeting', 'False')).lower()
-enable_acknowledgment_sound = str(os.environ.get('enable_acknowledgment_sound', 'False')).lower()
+home_assistant_room_recognition = env_flag('home_assistant_room_recognition')
+home_assistant_kioskmode = env_flag('home_assistant_kioskmode')
+ask_for_further_commands = env_flag('ask_for_further_commands')
+suppress_greeting = env_flag('suppress_greeting')
+enable_acknowledgment_sound = env_flag('enable_acknowledgment_sound')
+# State of the request being handled (a Lambda instance serves one request at a time);
+# access tokens and conversation IDs are never kept here
+strings = load_locale(DEFAULT_LOCALE)
+user_locale = "US"  # Default locale
+last_interaction_date = None
+is_apl_supported = False
+
+
+def localized_items(key: str) -> list[str]:
+    """Return the non-empty alternatives of a semicolon-separated locale string."""
+    return [item for item in map(str.strip, strings[key].split(";")) if item]
+
+
+def pick_random_phrase(key: str) -> str:
+    """Pick a random phrase from a semicolon-separated locale string."""
+    return random.choice(localized_items(key) or [""])
+
+
+def ha_headers(token: str) -> dict[str, str]:
+    """Build the headers of a Home Assistant API call made on behalf of the linked user."""
+    return {
+        "Authorization": "Bearer {}".format(token),
+        "Content-Type": "application/json",
+    }
+
+
+def conversation_timeout(handler_input: HandlerInput) -> float:
+    """Return the time Home Assistant has to reply, derived from the remaining Lambda execution time."""
+    try:
+        return max(handler_input.context.get_remaining_time_in_millis() / 1000 - RESPONSE_MARGIN, RESPONSE_MARGIN)
+    except AttributeError:
+        return DEFAULT_TIMEOUT
+
+
+def unlinked_account_response(handler_input: HandlerInput) -> Response:
+    """Answer a request that carries no Home Assistant access token."""
+    logger.error("No access token in the request: link the skill to Home Assistant in the Alexa app.")
+    return handler_input.response_builder.speak(pick_random_phrase("alexa_speak_error")).set_card(LinkAccountCard()).response
+
 
 # Helper: fetch text input via webhook
-def fetch_prompt_from_ha():
+def fetch_prompt_from_ha(token: str) -> str:
     """
     Reads the state of your input_text helper directly via REST API.
     """
+    if not (home_assistant_url and assist_input_entity):
+        return ""
     try:
         url = f"{home_assistant_url}/api/states/{assist_input_entity}"
-        headers = {
-            "Authorization": "Bearer {}".format(account_linking_token),
-            "Content-Type": "application/json",
-        }
-        resp = requests.get(url, headers=headers, timeout=5)
+        resp = requests.get(url, headers=ha_headers(token), timeout=5, allow_redirects=False)
         if resp.status_code == 200:
             return resp.json().get("state", "").strip()
         else:
-            logger.error(f"HA state fetch failed: {resp.status_code} {resp.text}")
+            logger.error("HA state fetch failed: HTTP %s", resp.status_code)
+            logger.debug("HA state fetch response: %s", resp.text)
     except Exception as e:
         logger.error(f"Error fetching prompt from HA state: {e}")
     return ""
 
 def localize(handler_input):
-    # Load locale per user
-    locale = handler_input.request_envelope.request.locale
-    load_config(f"locale/{locale}.lang")
+    """Select the strings of the request locale, falling back to the default locale."""
+    global strings, user_locale
+
+    locale = handler_input.request_envelope.request.locale or DEFAULT_LOCALE
+    is_available = LOCALE_NAME.fullmatch(locale) and (LOCALE_DIR / f"{locale}.lang").is_file()
+    strings = load_locale(locale if is_available else DEFAULT_LOCALE)
 
     # save user_locale var for regional differences in number handling like 2.4°C / 2,4°C
-    global user_locale
-    user_locale = locale.split("-")[1]  # "de-DE" -> "DE" split to respect lang differencies (not country specific)
+    user_locale = locale.rpartition("-")[2]  # "de-DE" -> "DE" split to respect lang differencies (not country specific)
 
 class LaunchRequestHandler(AbstractRequestHandler):
     def can_handle(self, handler_input):
         return ask_utils.is_request_type("LaunchRequest")(handler_input)
 
     def handle(self, handler_input):
-        global conversation_id, last_interaction_date, is_apl_supported, account_linking_token, suppress_greeting
+        global last_interaction_date, is_apl_supported
         
         localize(handler_input)
 
         # Obtaining Account Linking token
-        account_linking_token = handler_input.request_envelope.context.system.user.access_token
-        if account_linking_token is None and debug:
-            account_linking_token = os.environ.get('home_assistant_token') # DEBUG Purpose
-
-        # Verifying if token was successfully obtained
-        if not account_linking_token:
-            logger.error("Unable to get token from Alexa Account Linking or AWS Functions environment variable.")
-            speak_output = pick_random_phrase("alexa_speak_error")
-            return handler_input.response_builder.speak(speak_output).response
+        token = handler_input.request_envelope.context.system.user.access_token
+        if not token:
+            return unlinked_account_response(handler_input)
 
         # Check for a pre-set prompt from HA
-        prompt = fetch_prompt_from_ha()
+        prompt = fetch_prompt_from_ha(token)
         # Only treat valid prompts that are not the literal "none"
         if prompt and prompt.lower() != "none":
             # Process this prompt as user input and keep session open for follow-up
-            response = process_conversation(prompt)
+            response = process_conversation(
+                prompt, token, handler_input.attributes_manager.session_attributes, conversation_timeout(handler_input)
+            )
             return handler_input.response_builder.speak(response).ask(pick_random_phrase("alexa_speak_question")).response
 
         # No prompt and Checks if the device has a screen (APL support), if so, loads the interface
@@ -157,7 +278,7 @@ class LaunchRequestHandler(AbstractRequestHandler):
             speak_output = pick_random_phrase("alexa_speak_welcome_message")
             last_interaction_date = current_date
 
-        if suppress_greeting == "true":
+        if suppress_greeting:
             return handler_input.response_builder.ask("").response
         else:
             return handler_input.response_builder.speak(speak_output).ask(speak_output).response
@@ -214,8 +335,6 @@ class GptQueryIntentHandler(AbstractRequestHandler):
         return ask_utils.is_intent_name("GptQueryIntent")(handler_input)
 
     def handle(self, handler_input):
-        global account_linking_token
-
         # Ensure locale is set correctly
         localize(handler_input)
 
@@ -224,11 +343,13 @@ class GptQueryIntentHandler(AbstractRequestHandler):
         response_builder = handler_input.response_builder
 
         # Get the account linking token
-        account_linking_token = context.system.user.access_token
+        token = context.system.user.access_token
+        if not token:
+            return unlinked_account_response(handler_input)
 
-        # Extract user query
+        # Extract user query (logged in debug mode only: it is what the user said)
         query = request.intent.slots["query"].value
-        logger.info(f"Query received from Alexa: {query}")
+        logger.debug("Query received from Alexa: %r", query)
 
         # Handle keyword-based logic
         keyword_response = keywords_exec(query, handler_input)
@@ -237,19 +358,25 @@ class GptQueryIntentHandler(AbstractRequestHandler):
 
         # Include device ID if needed
         device_id = ""
-        if home_assistant_room_recognition == "true":
+        if home_assistant_room_recognition:
             device_id = f". device_id: {context.system.device.device_id}"
 
         # Send acknowledgment sound if enabled (using progressive response)
-        if enable_acknowledgment_sound == "true":
+        if enable_acknowledgment_sound:
             send_acknowledgment_sound(handler_input, request)
 
         # Run async call
         full_query = query + device_id
-        response = run_async_in_executor(process_conversation, full_query)
+        response = run_async_in_executor(
+            process_conversation,
+            full_query,
+            token,
+            handler_input.attributes_manager.session_attributes,
+            conversation_timeout(handler_input),
+        )
 
         logger.debug(f"Ask for further commands enabled: {ask_for_further_commands}")
-        if ask_for_further_commands == "true":
+        if ask_for_further_commands:
             return response_builder.speak(response).ask(pick_random_phrase("alexa_speak_question")).response
         else:
             return response_builder.speak(response).set_should_end_session(True).response
@@ -257,14 +384,14 @@ class GptQueryIntentHandler(AbstractRequestHandler):
 # Handles keywords to execute specific commands
 def keywords_exec(query, handler_input):
     # Commands to open the dashboard
-    keywords_top_open_dash = globals().get("keywords_to_open_dashboard").split(";")
-    if any(ko.strip().lower() in query.lower() for ko in keywords_top_open_dash):
+    keywords_top_open_dash = localized_items("keywords_to_open_dashboard")
+    if any(ko.lower() in query.lower() for ko in keywords_top_open_dash):
         logger.info("Opening Home Assistant dashboard")
         open_page(handler_input)
-        return handler_input.response_builder.speak(globals().get("alexa_speak_open_dashboard")).response
+        return handler_input.response_builder.speak(strings["alexa_speak_open_dashboard"]).response
 
     # Commands to close the skill — only if query has 3 or fewer words and matches closing keywords exactly
-    keywords_close_skill = [k.strip().lower() for k in globals().get("keywords_to_close_skill").split(";")]
+    keywords_close_skill = [k.lower() for k in localized_items("keywords_to_close_skill")]
     query_words = query.lower().split()
     if len(query_words) <= 3:
         for kc in keywords_close_skill:
@@ -278,19 +405,22 @@ def keywords_exec(query, handler_input):
 
 
 # Calls the Home Assistant API and handles the response
-def process_conversation(query):
-    global conversation_id
+def process_conversation(query: str, token: str, session_attributes: dict, timeout: float) -> str:
+    """
+    Send a sentence to the Home Assistant conversation API and return the reply as speech that is safe to embed in SSML.
     
+    Args:
+        query: The sentence to process
+        token: The Home Assistant access token received with the Alexa request
+        session_attributes: The Alexa session attributes, where the conversation ID is kept between turns
+        timeout: The number of seconds Home Assistant has to reply
+    """
     # Gets user-configured environment variables
     if not home_assistant_url:
-        logger.error("Please set 'home_assistant_url' AWS Lambda Functions environment variable.")
+        logger.error("Please set the 'home_assistant_url' AWS Lambda Functions environment variable to an https:// URL.")
         return pick_random_phrase("alexa_speak_error")
         
     try:
-        headers = {
-            "Authorization": "Bearer {}".format(account_linking_token),
-            "Content-Type": "application/json",
-        }
         data = {
             "text": replace_words(query)
         }
@@ -299,19 +429,20 @@ def process_conversation(query):
             data["language"] = home_assistant_language
         if home_assistant_agent_id:
             data["agent_id"] = home_assistant_agent_id
-        if conversation_id:
-            data["conversation_id"] = conversation_id
+        if session_attributes.get("conversation_id"):
+            data["conversation_id"] = session_attributes["conversation_id"]
 
         ha_api_url = "{}/api/conversation/process".format(home_assistant_url)
         logger.debug(f"HA request url: {ha_api_url}")        
         logger.debug(f"HA request data: {data}")
         
-        response = requests.post(ha_api_url, headers=headers, json=data)
+        # Redirects are refused: the access token only ever goes to the configured URL
+        response = requests.post(ha_api_url, headers=ha_headers(token), json=data, timeout=timeout, allow_redirects=False)
         
         logger.debug(f"HA response status: {response.status_code}")
         logger.debug(f"HA response data: {response.text}")
         
-        contenttype = response.headers.get('Content-Type', '')
+        contenttype = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
         logger.debug(f"Content-Type: {contenttype}")
         
         if (contenttype == "application/json"):
@@ -319,7 +450,8 @@ def process_conversation(query):
             speech = None
 
             if response.status_code == 200 and "response" in response_data:
-                conversation_id = response_data.get("conversation_id", conversation_id)
+                if response_data.get("conversation_id"):
+                    session_attributes["conversation_id"] = response_data["conversation_id"]
                 response_type = response_data["response"]["response_type"]
                 
                 if response_type == "action_done" or response_type == "query_answer":
@@ -340,38 +472,26 @@ def process_conversation(query):
                 if "message" in response_data:
                     message = response_data["message"]
                     logger.error(f"Empty speech: {message}")
-                    return improve_response(f"{globals().get('alexa_speak_error')} {message}")
+                    return improve_response(f"{strings['alexa_speak_error']} {message}")
                 else:
-                    logger.error(f"Empty speech: {response_data}")
+                    logger.error("Empty speech: HTTP %s", response.status_code)
                     return pick_random_phrase("alexa_speak_error")
 
-            # If speech is SSML, return as-is; otherwise apply text improvements
+            # SSML is reduced to the allowed tags; plain text is cleaned up and escaped
             if is_ssml:
                 logger.debug("Returning SSML response")
-                return speech
+                return sanitize_ssml(speech)
             else:
                 logger.debug("Returning plain text response with improvements")
                 return improve_response(speech)
-        elif (contenttype == "text/html") and int(response.status_code, 0) >= 400:
-            errorMatch = re.search(r'<title>(.*?)</title>', response.text, re.IGNORECASE)
-            
-            if errorMatch:
-                title = errorMatch.group(1)
-                logger.error(f"HTTP error {response.status_code} ({title}): Unable to connect to your Home Assistant server")
-            else:
-                logger.error(f"HTTP error {response.status_code}: Unable to connect to your Home Assistant server. \n {response.text}")
-                
-            return pick_random_phrase("alexa_speak_error")
-        elif  (contenttype == "text/plain") and int(response.status_code, 0) >= 400:
-            logger.error(f"Error processing request: {response.text}")
-            return pick_random_phrase("alexa_speak_error")
         else:
-            logger.error(f"Error processing request: {response.text}")
+            # The body is only available in the debug log above: it may quote what was said
+            logger.error("Error processing request: HTTP %s with content type %r", response.status_code, contenttype)
             return pick_random_phrase("alexa_speak_error")
             
     except requests.exceptions.Timeout as te:
         logger.error(f"Timeout when communicating with Home Assistant: {str(te)}", exc_info=True)
-        return globals().get("alexa_speak_timeout")
+        return strings["alexa_speak_timeout"]
 
     except Exception as e:
         logger.error(f"Error processing response: {str(e)}", exc_info=True)
@@ -408,9 +528,22 @@ def replace_words(query):
     query = query.replace('4.º','quarto')
     return query
 
+def keep_speakable(text: str) -> str:
+    """
+    Reduce a text to what plain-text speech keeps: the letters and digits of any script,
+    the combining marks attached to a letter, spaces and common punctuation.
+    """
+    kept = []
+    for char in unicodedata.normalize("NFC", text):
+        category = unicodedata.category(char)
+        if category[0] in "LN" or category == "Zs" or char in SPEAKABLE_CHARACTERS:
+            kept.append(char)
+        elif category[0] == "M" and kept and unicodedata.category(kept[-1])[0] in "LM":
+            kept.append(char)
+    return "".join(kept)
+
 # Replaces words and special characters to improve API response speech
 def improve_response(speech):
-    global user_locale
     speech = speech.replace(':\n\n', '').replace('\n\n', '. ').replace('\n', ',').replace('_', ' ')
     # Keep a minus sign ("-2°"); any other hyphen/dash (bullets, "well-known") becomes a space
     speech = re.sub(r'(?<![\w])-(?=\d)', '\x00', speech).replace('-', ' ').replace('\x00', '-')
@@ -420,20 +553,61 @@ def improve_response(speech):
         # Only replace decimal separators and not 1.000 separators
         speech = re.sub(r'(\d+)\.(\d{1,3})(?!\d)', r'\1,\2', speech)  # Decimal point (e.g. 2.4 -> 2,4)
     
-    speech = re.sub(r'[^A-Za-z0-9çÇáàâãäéèêíïóôõöúüñÁÀÂÃÄÉÈÊÍÏÓÔÕÖÚÜÑ\sß.,!?°:%£\-]', '', speech)  # ':' keeps 11:41 a time, not a number
-    return speech
+    # Drop formatting symbols and emoji, then escape the rest so that none of it can be read as SSML
+    return escape(keep_speakable(speech))
+
+def ssml_name(name: str) -> str | None:
+    """Convert a parsed XML name ("local" or "{namespace}local") to its SSML form; None for an unknown namespace."""
+    if not name.startswith("{"):
+        return name
+    namespace, _, local = name[1:].partition("}")
+    return f"{SSML_PREFIXES[namespace]}:{local}" if namespace in SSML_PREFIXES else None
+
+def render_ssml(element: ElementTree.Element) -> str:
+    """
+    Serialize the content of a parsed SSML element.
+
+    Allowed tags are kept with their allowed attributes; any other tag is replaced by its content.
+    """
+    parts = [escape(element.text or "")]
+    for child in element:
+        name, content = ssml_name(child.tag), render_ssml(child)
+        if name in SSML_TAGS:
+            attributes = "".join(
+                f" {attribute}={quoteattr(value)}"
+                for attribute, value in ((ssml_name(key), value) for key, value in child.attrib.items())
+                if attribute in SSML_TAGS[name]
+            )
+            content = f"<{name}{attributes}>{content}</{name}>" if content else f"<{name}{attributes}/>"
+        parts.append(content + escape(child.tail or ""))
+    return "".join(parts)
+
+# Reduces SSML received from Home Assistant to the tags allowed in SSML_TAGS
+def sanitize_ssml(ssml: str) -> str:
+    """
+    Return SSML limited to the allowed tags, without its <speak> envelope.
+
+    Markup that is not well-formed is removed and the text is spoken as plain text.
+    """
+    try:
+        # The enclosing element binds the "amazon:" prefix and makes any DOCTYPE or entity
+        # declaration a syntax error, which rules out entity expansion
+        return render_ssml(ElementTree.fromstring(f'<ssml xmlns:amazon="{AMAZON_NAMESPACE}">{ssml}</ssml>'))
+    except ElementTree.ParseError as e:
+        logger.warning("Malformed SSML received from Home Assistant, spoken as plain text: %s", e)
+        return improve_response(SSML_MARKUP.sub(" ", ssml))
 
 # Loads the initial APL screen template
-def load_template(filepath):
-    with open(filepath, encoding='utf-8') as f:
+def load_template(filename):
+    with (BASE_DIR / filename).open(encoding='utf-8') as f:
         template = json.load(f)
 
-    if filepath == 'apl_openha.json':
+    if filename == 'apl_openha.json':
         # Locate dynamic texts in the APL
-        template['mainTemplate']['items'][0]['items'][2]['text'] = globals().get("echo_screen_welcome_text")
-        template['mainTemplate']['items'][0]['items'][3]['text'] = globals().get("echo_screen_click_text")
-        template['mainTemplate']['items'][0]['items'][4]['onPress']['source'] = get_hadash_url()
-        template['mainTemplate']['items'][0]['items'][4]['item']['text'] = globals().get("echo_screen_button_text")
+        template['mainTemplate']['items'][0]['items'][0]['text'] = strings["echo_screen_welcome_text"]
+        template['mainTemplate']['items'][0]['items'][1]['text'] = strings["echo_screen_click_text"]
+        template['mainTemplate']['items'][0]['items'][2]['onPress']['source'] = get_hadash_url()
+        template['mainTemplate']['items'][0]['items'][2]['item']['text'] = strings["echo_screen_button_text"]
 
     return template
 
@@ -464,7 +638,7 @@ def get_hadash_url():
     ha_dashboard_url += "/{}".format(os.environ.get("home_assistant_dashboard", "lovelace"))
     
     
-    if home_assistant_kioskmode == "true":
+    if home_assistant_kioskmode:
         ha_dashboard_url += '?kiosk'
     
     logger.debug(f"ha_dashboard_url: {ha_dashboard_url}")
@@ -483,7 +657,7 @@ class CancelOrStopIntentHandler(AbstractRequestHandler):
         return ask_utils.is_intent_name("AMAZON.CancelIntent")(handler_input) or ask_utils.is_intent_name("AMAZON.StopIntent")(handler_input)
 
     def handle(self, handler_input):
-        speak_output = random.choice(globals().get("alexa_speak_exit").split(";"))
+        speak_output = pick_random_phrase("alexa_speak_exit")
         return handler_input.response_builder.speak(speak_output).set_should_end_session(True).response
 
 class SessionEndedRequestHandler(AbstractRequestHandler):
@@ -516,6 +690,8 @@ class CatchAllExceptionHandler(AbstractExceptionHandler):
         return handler_input.response_builder.speak(speak_output).ask(speak_output).response
 
 sb = CustomSkillBuilder(api_client=DefaultApiClient())
+# When the 'skill_id' environment variable is set, requests addressed to any other skill are rejected
+sb.skill_id = os.environ.get('skill_id', "").strip() or None
 sb.add_request_handler(LaunchRequestHandler())
 sb.add_request_handler(GptQueryIntentHandler())
 sb.add_request_handler(HelpIntentHandler())
