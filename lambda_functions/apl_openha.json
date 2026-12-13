@@ -8,25 +8,6 @@
         "type": "Container",
         "items": [
           {
-            "type": "Image",
-            "source": "https://raw.githubusercontent.com/fabianosan/HomeAssistantAssist/refs/heads/main/skill-package/assets/images/common_background.jpg",
-            "scale": "fill",
-            "width": "100vw",
-            "height": "100vh",
-            "opacity": 0.5,
-            "position": "absolute"
-          },
-          {
-            "type": "Image",
-            "source": "https://raw.githubusercontent.com/fabianosan/HomeAssistantAssist/refs/heads/main/skill-package/assets/images/common_ha_title.png",
-            "scale": "best-fit",
-            "width": "70vw",
-            "height": "100dp",
-            "alignSelf": "center",
-            "opacity": 1,
-            "marginTop": "10dp"
-          },
-          {
             "type": "Text",
             "text": "Bem-vindo à casa Vitucci!",
             "fontSize": "50dp",

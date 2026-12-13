@@ -1,0 +1,24 @@
+# Keeps the pinned dependencies and actions current. A new release is only proposed
+# once it is 7 days old; security updates are not delayed.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /lambda_functions
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

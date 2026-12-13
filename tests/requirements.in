@@ -1,0 +1,7 @@
+# Test dependencies.
+#
+# requirements.txt is generated from this file and pins every package, direct or not,
+# by version and hash. To refresh it while leaving out releases younger than 7 days:
+#   PIP_UPLOADED_PRIOR_TO=P7D pip-compile --generate-hashes --strip-extras --upgrade \
+#     --output-file=tests/requirements.txt tests/requirements.in
+pytest
