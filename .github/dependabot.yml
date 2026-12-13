@@ -8,14 +8,24 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-
+    allow:
+      - dependency-type: all
+    groups:
+      lambda-dependencies:  # test-dependencies for /tests
+        patterns:
+          - "*"
   - package-ecosystem: pip
     directory: /tests
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
-
+    allow:
+      - dependency-type: all
+    groups:
+      lambda-dependencies:  # test-dependencies for /tests
+        patterns:
+          - "*"
   - package-ecosystem: github-actions
     directory: /
     schedule:
