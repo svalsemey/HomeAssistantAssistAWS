@@ -17,6 +17,7 @@
 - Add SSML support and README example intent (HelpIntent) #30 (thanks to [dezihh])
 - Added immediate confirmation response before forwarding request to LLM #31 (thanks to [dezihh])
 - Add random phrase selection for all locale messages #35 (thanks to [rwunsch])
+- Security hardening: locale files limited to the known strings, strict `debug` flag without long-lived token fallback, filtered SSML and escaped speech in any language, no remote images on the launch screen, HTTPS-only Home Assistant URL, hash-pinned dependencies, attested releases (see [doc/en/HARDENING.md](doc/en/HARDENING.md))
 
 ---
 
@@ -39,3 +40,4 @@
 - Adicionado suporte a SSML com exemplo no README (HelpIntent) #30
 - Adicionado resposta de confirmação imediata antes de enviar para LLM #31
 - Adicionada seleção aleatória de frases para todas as mensagens de idioma #35 (thanks to [rwunsch])
+- Hardening de segurança: arquivos de idioma limitados às strings conhecidas, opção `debug` estrita e sem uso de token de longa duração, SSML filtrado e fala escapada em qualquer idioma, nenhuma imagem remota na tela inicial, URL do Home Assistant somente em HTTPS, dependências fixadas por hash, releases com atestação (veja [doc/en/HARDENING.md](doc/en/HARDENING.md))

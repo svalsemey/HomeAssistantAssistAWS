@@ -20,6 +20,7 @@
 - Esta skill Alexa requer que sua instância do Home Assistant esteja acessível pela Internet via HTTPS na porta 443 usando um certificado SSL/TLS. Um certificado autoassinado não funcionará, mas um certificado confiável público ou um certificado assinado por uma autoridade certificadora aprovada pela Amazon deve funcionar.
 - Uma conta de desenvolvedor da Amazon. Inscreva-se [aqui](https://developer.amazon.com/).
 - Uma conta Amazon Web Services (AWS) é necessária para hospedar a função Lambda para sua skill Alexa Smart Home. O AWS Lambda é gratuito para até 1 milhão de solicitações e 1 GB de transferência de dados por mês.
+- Antes de expor sua instância do Home Assistant, leia o [guia de hardening](../en/HARDENING.md) _(em inglês)_: ele lista as configurações das quais a segurança desta skill depende.
 
 ## Criar uma Skill Amazon Alexa
 - Faça login no [Alexa Developer Console](https://developer.amazon.com/alexa/console/ask). Você pode criar sua conta gratuita na página de login.
@@ -78,13 +79,15 @@ Agora você precisa criar uma função Lambda.
   ![](../en/images/lambda_trigger.png)
 
 - Agora role até a aba `Code` > `Code source`, depois clique no botão `Upload from` à direita e selecione `zip file`.
-  - Faça upload do arquivo `lambda_function_v*.zip` baixado dos [últimos lançamentos](https://github.com/fabianosan/HomeAssistantAssistAWS/releases).
+  - Faça upload do arquivo `lambda_functions_v*.zip` baixado do [último lançamento](https://github.com/svalsemey/HomeAssistantAssistAWS/releases) deste repositório, depois de verificá-lo com um dos comandos abaixo, ou do pacote que você mesmo gerou a partir do código-fonte com `scripts/build_package.sh` _(requer Python 3 com pip; o resultado é `build/lambda_functions.zip`)_:
+    - `sha256sum --check lambda_functions_v*.zip.sha256` _(macOS: `shasum -a 256 --check`)_ compara o pacote com o checksum publicado junto com ele.
+    - `gh attestation verify lambda_functions_v*.zip --repo svalsemey/HomeAssistantAssistAWS` verifica, com a [GitHub CLI](https://cli.github.com/), que o pacote foi gerado pelo workflow de release deste repositório.
   - Todo o código será substituído pelo arquivo enviado, e você não poderá editá-lo _(Se quiser editar algum arquivo, faça isso em sua estação antes deste passo)_.
 - Clique no botão `Deploy` para publicar o código atualizado.
-- Navegue até a aba `Configuration`, selecione `Environment variables` no menu de navegação à esquerda. Você precisa adicionar `pelo menos uma variável de ambiente` da lista abaixo. As variáveis restantes são `opcionais`, mas configuram recursos específicos no funcionamento da skill. Para adicionar uma variável, clique no botão `Edit`, depois adicione as seguintes chaves e valores:
+- Navegue até a aba `Configuration`, selecione `Environment variables` no menu de navegação à esquerda. Você precisa adicionar `pelo menos uma variável de ambiente` da lista abaixo. As variáveis restantes são `opcionais`, mas configuram recursos específicos no funcionamento da skill. Para adicionar uma variável, clique no botão `Edit`, depois adicione as seguintes chaves e valores. _Uma opção documentada com `True` só é ativada por esse valor, em maiúsculas ou minúsculas; qualquer outro valor a mantém desativada_:
 
   ![](../en/images/lambda_envvar.png)
-  - (obrigatório) Chave = **home_assistant_url**, Valor = A URL raiz do seu Home Assistant acessível pela Internet _(na porta 443)_. _Não inclua a barra `/` no final._
+  - (obrigatório) Chave = **home_assistant_url**, Valor = A URL raiz do seu Home Assistant acessível pela Internet _(na porta 443)_. _Não inclua a barra `/` no final._ Ela deve começar com `https://`: qualquer outro valor é ignorado e a skill responde com sua mensagem de erro.
   - (opcional) Chave = **home_assistant_agent_id**, Valor = O Agent ID do seu Assist. [instruções aqui](#obtendo-o-home_assistant_agent_id)
   - (opcional) Chave = **home_assistant_language**, Valor = O idioma configurado no seu Assist. _(O padrão é o idioma configurado no Assist)_
   - (opcional) Chave = **home_assistant_room_recognition**: Ative o modo de identificação de área do dispositivo com `True`. **Atenção**, só funciona com IA, se utilizar o Assist padrão, desative essa opção, pois nenhum comando não irá funcionar (isso inclui a nova funcionalidade `Assist fallback` do HA 2024.12 que também não irá funcionar).
@@ -94,8 +97,8 @@ Agora você precisa criar uma função Lambda.
   - (opcional) Chave = **ask_for_further_commands**, Valor = `True` ou `False`. Esta variável determina se a Alexa perguntará por mais comandos após responder. Defina como `True` para ativar este comportamento ou `False` para desativá-lo. O padrão é `False`.
   - (opcional) Chave = **suppress_greeting**, Valor = `True` ou `False`. Esta variável determina se a Alexa irá falar a saudação/pergunta inicial ao abrir a skill. Defina como `True` para desabilitar a saudação ou `False` para mantê-la. O padrão é `False`.
   - (opcional) Chave = **enable_acknowledgment_sound**, Valor = `True` ou `False`. Esta variável determina se a Alexa emitirá uma confirmação imediata quando sua solicitação for recebida e começar a ser processada. Isso é útil para respostas lentas de LLM, pois informa ao usuário que sua solicitação já está em tratamento. Defina como True para habilitar a confirmação ou False para desativá-la. O padrão é False.
-  - (opcional) Chave = **debug**, Valor = `True`. Defina esta variável para registrar as mensagens de depuração e permitir a variável de ambiente `home_assistant_token`.
-  - (opcional, _não recomendado_) Chave = **home_assistant_token**, Valor = Seu Home Assistant Long-Lived Access Token. Você conectará sua skill Alexa à sua conta de usuário do Home Assistant nos próximos passos, então não precisará adicioná-lo aqui. No entanto, você pode adicioná-lo aqui para fins de depuração. _(Você deve remover e excluir essa variável de ambiente depois que a depuração terminar)_.
+  - (opcional, _recomendado_) Chave = **skill_id**, Valor = `Seu Skill ID`. A função passa a rejeitar qualquer solicitação destinada a outra skill, além da verificação do Skill ID feita pelo gatilho do Lambda.
+  - (opcional) Chave = **debug**, Valor = `True`. Defina esta variável para registrar as mensagens de depuração. **Atenção**, elas incluem o que é dito à skill e o que o Home Assistant responde: remova a variável quando a depuração terminar.
 - Clique no botão **Save** no canto inferior direito.
 - **Importante:** Se você estiver usando um modelo IA, ou a resposta da API do Home Assistant é `maior que 3 segundos` _(configuração padrão)_, você precisa aumentar o tempo limite da função Lambda, seguinido os passos abaixo:
   - Permaneça na aba `Configuração`, vá em `Configuração geral`, clique em `Editar` no canto direito do painel, agora edite as configurações básicas, no painel `Configurações básicas` e no campo `Tempo limite` você pode alterar para 30, 60 segundos ou o tempo que você precisar.
@@ -137,8 +140,7 @@ Agora que você criou a função Lambda, você vai fazer um teste básico.
           "applicationId": "amzn1.ask.skill.sample-application-id"
         },
         "user": {
-          "userId": "amzn1.ask.account.sample-user-id",
-          "accessToken": "sample-access-token"
+          "userId": "amzn1.ask.account.sample-user-id"
         },
         "device": {
           "deviceId": "amzn1.ask.device.sample-device-id",
@@ -158,14 +160,13 @@ Agora que você criou a função Lambda, você vai fazer um teste básico.
 ```
 
 - Clique em `Save` no canto superior direito do painel.
-- Faça login no Home Assistant e gere um `long-lived access token`. Depois de inserir seu long-lived access token na variável de ambiente `home_assistant_token` e definir a variável de ambiente `debug` para `True`, você pode executar o teste.
+- Se você definiu a variável de ambiente `skill_id`, substitua `amzn1.ask.skill.sample-application-id` pelo seu Skill ID no evento; caso contrário, a função o rejeita.
 - Para testar, clique em `Test` no canto superior direito do painel.
-- Se o teste correr bem e tudo estiver funcionando com sua função, o resultado aparecerá destacado em verde como `Executing function: succeeded`, o que significa que a skill foi iniciada corretamente.
+- Este evento não contém token de acesso, portanto a função não chama o Home Assistant: ela responde com sua mensagem de erro e um cartão pedindo a vinculação da conta. Se o resultado aparecer destacado em verde como `Executing function: succeeded`, a função e suas dependências foram implantadas corretamente. O caminho completo, incluindo o Home Assistant, é testado na aba `Test` do `Alexa Developer Console` depois que a conta estiver vinculada.
 
   ![](../en/images/lambda_test.png)
 
 ## Configurar o Endpoint do Serviço da Skill
-Agora, remova o `long-lived access token` _(se preferir, recomendado)_ das variáveis de ambiente e exclua-o do seu Home Assistant.
 - Ainda no `AWS Console`, copie o `Function ARN` da sua função Lambda.
 - Retorne ao `Alexa Developer Console` e vá para a página `Alexa Skills` _(se você ainda não estiver lá)_.
 - Encontre a skill que você acabou de criar e clique no link `Edit` na lista suspensa `Actions`.

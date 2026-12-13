@@ -20,6 +20,7 @@
 - This Alexa Skil requires your Home Assistant instance to be accessible from the Internet via HTTPS on port 443 using an SSL/TLS certificate. A self-signed certificate will not work, but a public trusted certificate or a certificate signed by an Amazon-approved certificate authority should work.
 - An Amazon Developer Account. Sign up [here](https://developer.amazon.com/).
 - An Amazon Web Services (AWS) account is required to host the Lambda function for your Alexa Smart Home Skill. AWS Lambda is free to use for up to 1 million requests and 1GB outbound data transfer per month.
+- Before exposing your Home Assistant instance, read the [hardening guide](HARDENING.md): it lists the settings the safety of this skill depends on.
 
 ## Create an Amazon Alexa Skill
 - Sign into the [Alexa Developer Console](https://developer.amazon.com/alexa/console/ask). You can create your free account on the sign-in page.
@@ -78,13 +79,15 @@ Next, you need to create a Lambda function.
   ![](images/lambda_trigger.png)
 
 - Now scroll down to the `Code` tab > `Code source`, then click the `Upload from` button on the right and select `zip file`.
-  - Upload the `lambda_function_v*.zip` downloaded from the [latest releases](https://github.com/fabianosan/HomeAssistantAssistAWS/releases).
+  - Upload the `lambda_functions_v*.zip` downloaded from the [latest release](https://github.com/svalsemey/HomeAssistantAssistAWS/releases) of this repository, after checking it with one of the commands below, or the package you built yourself from the sources with `scripts/build_package.sh` _(needs Python 3 with pip; the result is `build/lambda_functions.zip`)_:
+    - `sha256sum --check lambda_functions_v*.zip.sha256` _(macOS: `shasum -a 256 --check`)_ compares the package with the checksum published next to it.
+    - `gh attestation verify lambda_functions_v*.zip --repo svalsemey/HomeAssistantAssistAWS` checks, with the [GitHub CLI](https://cli.github.com/), that the package was built by the release workflow of this repository.
   - All the code will be replaced by the uploaded file, and you can’t edit it _(If you want to edit any files, do it in your station before this step)_.
 - Click on `Deploy` button to publish the updated code.
-- Navigate to the `Configuration` tab, select `Environment variables` on the left navigation menu. You need to add `at least one environment variable` from the list below. The remaining variables are `optional`, but they configure specific features in the skill's operation. To add a variable, click on  `Edit` button, then add the following key and values:
+- Navigate to the `Configuration` tab, select `Environment variables` on the left navigation menu. You need to add `at least one environment variable` from the list below. The remaining variables are `optional`, but they configure specific features in the skill's operation. To add a variable, click on  `Edit` button, then add the following key and values. _An option documented with `True` is enabled by that value only, in any letter case; any other value leaves it disabled_:
 
   ![](images/lambda_envvar.png)
-  - (required) Key = **home_assistant_url**, Value = your Home Assistant instance’s Internet accessible URL _(on 443 port)_. _Do not include the trailing `/` at the end._
+  - (required) Key = **home_assistant_url**, Value = your Home Assistant instance’s Internet accessible URL _(on 443 port)_. _Do not include the trailing `/` at the end._ It must start with `https://`: any other value is ignored and the skill answers with its error message.
   - (optional) Key = **home_assistant_agent_id**, Value = Your Assist Agent ID. [Instructions here](#getting-the-home_assistant_agent_id)
   - (optional) Key = **home_assistant_language**, Value = Your Assist Language. _(The default is the Assist configured language)_
   - (optional) Key = **home_assistant_room_recognition**: Enable the device area recognition mode with `True`. **Attention**, it only works with AI. If using the default Assist, disable this option, as no commands will work (this includes the new `Assist fallback` feature introduced in HA 2024.12 that will no longger work too).
@@ -94,8 +97,8 @@ Next, you need to create a Lambda function.
   - (optional) Key = **ask_for_further_commands**, Value = `True` or `False`. This variable determines whether Alexa will ask for further commands after responding. Set it to `True` to enable this behavior or `False` to disable it. The default is `False`.
   - (optional) Key = **suppress_greeting**, Value = `True` or `False`. This variable determines whether Alexa will speak the initial greeting/question when the skill is opened. Set it to `True` to disable the greeting or `False` to keep it. The default is `False`.
   - (optional) Key = **enable_acknowledgment_sound**, Value = `True` or `False`. This variable determines whether Alexa respond an acknowledgment when your request is received and being processed. This is useful for slow LLM responses so the user knows their request is being handled. Set it to `True` to enable the sound or `False` to disable it. The default is `False`.
-  - (optional) Key = **debug**, Value = `True`. Set this variable to log the debug messages and allow the `home_assistant_token` environment variable.
-  - (optional, _not recommended_) Key = **home_assistant_token**, Value = Your Home Assistant Long-Lived Access Token. You will connect your Alexa Skill with your Home Assistant user account in the later steps, meaning you don’t need to add it here. However, you can add it here for debugging purposes. _(You should remove and delete this environment variable after debugging is finished)_.
+  - (optional, _recommended_) Key = **skill_id**, Value = `Your Skill ID`. The function then rejects any request addressed to another skill, in addition to the Skill ID verification of the Lambda trigger.
+  - (optional) Key = **debug**, Value = `True`. Set this variable to log the debug messages. **Attention**, they include what is said to the skill and what Home Assistant replies: remove the variable once debugging is finished.
 - Click the **Save** button in the bottom right-hand corner.
 - **Important:** If you are using a IA model, or your Home Assistant API response is `more than 3 seconds` _(default configuration)_, you need to increase the function timeout, follow the steps below to change:
   - Remain in the `Configuration` tab, go to `General configuration`, click `Edit` in the right of the panel, now edit basic settings, in the `Basic settings` panel, and `Time out` field you can change to 30, 60 seconds or the time you need.
@@ -138,8 +141,7 @@ Now, you have created the Lambda function, and you are going to do a basic test.
           "applicationId": "amzn1.ask.skill.sample-application-id"
         },
         "user": {
-          "userId": "amzn1.ask.account.sample-user-id",
-          "accessToken": "sample-access-token"
+          "userId": "amzn1.ask.account.sample-user-id"
         },
         "device": {
           "deviceId": "amzn1.ask.device.sample-device-id",
@@ -159,14 +161,13 @@ Now, you have created the Lambda function, and you are going to do a basic test.
 ```
 
 - Click `Save` in the top right-hand corner of the panel.
-- Log in to your Home Assistant and generate a `long-lived access token`. After entering your long-lived access token into the environment variable `home_assistant_token` and setting the `debug` environment variable to `True`, you can execute the test.
+- If you set the `skill_id` environment variable, replace `amzn1.ask.skill.sample-application-id` with your Skill ID in the event; otherwise the function rejects it.
 - To test, click `Test` in the top right-hand corner of the panel.
-- If the test goes well and everything is OK with your function, the result will appear highlighted in green as `Executing function: succeeded`, This means the skill was started correctly.
+- This event carries no access token, so the function does not call Home Assistant: it answers with its error message and a card asking to link the account. If the result appears highlighted in green as `Executing function: succeeded`, the function and its dependencies are correctly deployed. The complete path, Home Assistant included, is tested from the `Test` tab of the `Alexa Developer Console` once the account is linked.
 
   ![](images/lambda_test.png)
 
 ## Configure the Skill Service Endpoint
-Now, remove the `long-lived access token` _(if you want, recommended)_ from the environment variables and delete it from your Home Assistant.
 - Still in the `AWS Console`, copy the `Function ARN` of your Lambda function.
 - Return to the `Alexa Developer Console`, and go to the `Alexa Skills` page _(if you are not there already)_.
 - Find the skill you just created, and click the `Edit` link in the `Actions` dropdown list.

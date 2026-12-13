@@ -10,8 +10,7 @@
           "applicationId": "amzn1.ask.skill.sample-application-id"
         },
         "user": {
-          "userId": "amzn1.ask.account.sample-user-id",
-          "accessToken": "sample-access-token"
+          "userId": "amzn1.ask.account.sample-user-id"
         },
         "device": {
           "deviceId": "amzn1.ask.device.sample-device-id",
