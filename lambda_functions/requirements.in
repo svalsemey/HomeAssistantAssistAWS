@@ -1,0 +1,8 @@
+# Direct dependencies of the Lambda function.
+#
+# requirements.txt is generated from this file and pins every package, direct or not,
+# by version and hash. To refresh it while leaving out releases younger than 7 days:
+#   PIP_UPLOADED_PRIOR_TO=P7D pip-compile --generate-hashes --strip-extras --upgrade \
+#     --output-file=lambda_functions/requirements.txt lambda_functions/requirements.in
+ask-sdk-core==1.19.0
+requests>=2.32.4

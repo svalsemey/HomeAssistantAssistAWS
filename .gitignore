@@ -1799,3 +1799,5 @@ lambda_functions/urllib3-2.5.0.dist-info/WHEEL
 lambda_functions/urllib3-2.5.0.dist-info/licenses/LICENSE.txt
 __pycache__/
 *.pyc
+build/
+.pytest_cache/
