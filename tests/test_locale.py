@@ -1,6 +1,7 @@
 """Locale files are data: they can only supply the known strings."""
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -68,17 +69,36 @@ def test_locale_strings_are_read_only(skill):
         skill.strings["alexa_speak_error"] = "Oups"
 
 
+def welcome_messages(skill, locale):
+    """The opening phrases of a locale, as spoken by Alexa."""
+    return {f"<speak>{phrase.strip()}</speak>" for phrase in skill.load_locale(locale)["alexa_speak_welcome_message"].split(";")}
+
+
 @pytest.mark.parametrize("locale", ["../outside", "xx-XX/../../outside", "fr_FR", "FR-fr", ""])
 def test_request_locale_cannot_select_a_file_outside_the_known_locales(skill, home_assistant, locale_directory, locale):
     (locale_directory.parent / "outside.lang").write_text("alexa_speak_welcome_message=Outside\n", encoding="utf-8")
 
     response = skill.lambda_handler(alexa_event(launch_request(), locale=locale), lambda_context())
 
-    assert spoken(response) == f"<speak>{skill.load_locale(skill.DEFAULT_LOCALE)['alexa_speak_welcome_message']}</speak>"
+    assert spoken(response) in welcome_messages(skill, skill.DEFAULT_LOCALE)
 
 
 def test_request_locale_selects_the_matching_strings(skill, home_assistant):
     response = skill.lambda_handler(alexa_event(launch_request(), locale="fr-FR"), lambda_context())
 
-    assert spoken(response) == f"<speak>{skill.load_locale('fr-FR')['alexa_speak_welcome_message']}</speak>"
+    assert spoken(response) in welcome_messages(skill, "fr-FR")
     assert skill.load_locale("fr-FR") != skill.load_locale(skill.DEFAULT_LOCALE)
+
+
+LOCALES = sorted(path.stem for path in (Path(__file__).resolve().parents[1] / "lambda_functions" / "locale").glob("*.lang"))
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_phrases_are_valid_speech(skill, locale):
+    """Phrases reach Alexa unescaped: no markup in plain phrases, well-formed SSML for the processing message."""
+    strings = skill.load_locale(locale)
+    for key in sorted(skill.LOCALE_KEYS - {"alexa_speak_processing"}):
+        assert not set(strings[key]) & set('<>&"'), (locale, key)
+    for phrase in strings["alexa_speak_processing"].split(";"):
+        envelope = skill.SPEAK_ENVELOPE.fullmatch(phrase)
+        assert envelope and not set(envelope.group(1)) & set('<>&"'), (locale, phrase)

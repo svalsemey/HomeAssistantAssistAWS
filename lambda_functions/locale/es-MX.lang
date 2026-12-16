@@ -1,16 +1,16 @@
-echo_screen_welcome_text=¡Bienvenido a Home Assistant!
-echo_screen_click_text=Haz clic en el botón de abajo para abrir tu dashboard
+echo_screen_welcome_text=Jarvis, a su servicio.
+echo_screen_click_text=Toque el botón para abrir su panel.
 echo_screen_button_text=Abrir Home Assistant
 
-alexa_speak_welcome_message=¡Bienvenido al asistente de voz de Home Assistant! ¿Cómo puedo ayudar?
-alexa_speak_next_message=Hola de nuevo, ¿cómo puedo ayudar ahora?
-alexa_speak_question=¿Algo más?
-alexa_speak_help=¿Cómo puedo ayudarte?
-alexa_speak_exit=¡Hasta luego!;Adiós;Si necesitas algo, aquí estoy;Vale, me voy;Nos vemos;Gracias, adiós;Me voy, gracias.
-alexa_speak_error=Lo siento, no pude procesar tu solicitud.
-alexa_speak_timeout=Home Assistant ha tardado demasiado en responder. Simplifica el comando e inténtalo de nuevo.
-alexa_speak_open_dashboard=A abrir el Home Assistant
-alexa_speak_processing=<speak>Un momento por favor</speak>
+alexa_speak_welcome_message=Jarvis, a su servicio.;¿En qué puedo servirle?
+alexa_speak_next_message=Lo escucho.;¿Sí?;¿Qué desea?
+alexa_speak_question=¿Algo más?;¿Desea algo más?
+alexa_speak_help=Pídame lo que necesite, yo me encargo de la casa.
+alexa_speak_exit=Muy bien.;Adiós.;Aquí estaré si me necesita.
+alexa_speak_error=Disculpe, no funcionó.
+alexa_speak_timeout=Home Assistant tarda en responder. ¿Quizá una solicitud más sencilla?
+alexa_speak_open_dashboard=Abriendo su panel.
+alexa_speak_processing=<speak>Un momento.</speak>;<speak>Enseguida.</speak>
 
 keywords_to_open_dashboard=abre el panel; abre el home assistant
 
