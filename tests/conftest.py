@@ -16,6 +16,7 @@ ACCESS_TOKEN = "linked-account-token"
 SKILL_ID = "amzn1.ask.skill.00000000-0000-0000-0000-000000000000"
 # Every environment variable read by the Lambda module, cleared before each load
 SKILL_VARIABLES = (
+    "alexa_voice",
     "ask_for_further_commands",
     "assist_input_entity",
     "debug",
