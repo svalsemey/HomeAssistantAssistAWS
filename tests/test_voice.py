@@ -23,7 +23,9 @@ def test_every_speech_uses_the_configured_voice(load_skill, home_assistant):
     response = ask(skill)
 
     assert spoken(response) == '<speak><voice name="Mathieu">Il fait 21 °C.</voice></speak>'
-    assert reprompt(response) == '<speak><voice name="Mathieu">Encore quelque chose ?</voice></speak>'
+    assert reprompt(response) in {
+        f'<speak><voice name="Mathieu">{phrase}</voice></speak>' for phrase in skill.localized_items("alexa_speak_question")
+    }
 
 
 def test_launch_and_error_replies_use_the_voice(load_skill, home_assistant):
@@ -89,3 +91,10 @@ def test_goodbye_closes_the_conversation(load_skill, home_assistant, query):
 
     assert response["response"]["shouldEndSession"] is True
     home_assistant.post.assert_not_called()
+
+
+def test_processing_message_uses_the_voice(load_skill):
+    skill = load_skill(alexa_voice="Mathieu")
+
+    assert skill.with_voice("<speak>Un instant.</speak>") == '<speak><voice name="Mathieu">Un instant.</voice></speak>'
+    assert skill.with_voice("<speak></speak>") == "<speak></speak>"

@@ -133,6 +133,14 @@ def load_assist_input_entity() -> str:
     return ""
 
 
+def with_voice(ssml: str) -> str:
+    """Return SSML spoken by the configured Amazon Polly voice; empty speech is left unchanged."""
+    envelope = SPEAK_ENVELOPE.fullmatch(ssml) if alexa_voice else None
+    if not (envelope and envelope.group(1).strip()):
+        return ssml
+    return f"<speak><voice name={quoteattr(alexa_voice)}>{envelope.group(1)}</voice></speak>"
+
+
 def load_alexa_voice() -> str:
     """Return the Amazon Polly voice the skill speaks with, or an empty string for Alexa's own voice."""
     voice = os.environ.get('alexa_voice', "").strip()
@@ -325,7 +333,7 @@ def send_acknowledgment_sound(handler_input, request):
     try:
         # Send progressive response with acknowledgment sound
         directive_header = Header(request_id=request.request_id)
-        speak_directive = SpeakDirective(speech=processing_msg)
+        speak_directive = SpeakDirective(speech=with_voice(processing_msg))
         directive_request = SendDirectiveRequest(
             header=directive_header, directive=speak_directive
         )
@@ -735,9 +743,8 @@ skill_handler = sb.lambda_handler()
 def apply_voice(response: dict) -> None:
     """Have every speech of a serialized response, reprompt included, spoken by the configured voice."""
     for speech in (response.get("outputSpeech"), (response.get("reprompt") or {}).get("outputSpeech")):
-        envelope = SPEAK_ENVELOPE.fullmatch(speech.get("ssml", "")) if speech and speech.get("type") == "SSML" else None
-        if envelope and envelope.group(1).strip():
-            speech["ssml"] = f"<speak><voice name={quoteattr(alexa_voice)}>{envelope.group(1)}</voice></speak>"
+        if speech and speech.get("type") == "SSML":
+            speech["ssml"] = with_voice(speech.get("ssml", ""))
 
 
 def lambda_handler(event, context):
