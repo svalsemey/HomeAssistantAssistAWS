@@ -14,4 +14,4 @@ alexa_speak_processing=<speak>Un instant s'il vous plaît</speak>
 
 keywords_to_open_dashboard=ouvrir le panneau; ouvrir home assistant
 
-keywords_to_close_skill=non;rien;c'est tout;merci
+keywords_to_close_skill=non;rien;c'est tout;merci;au revoir

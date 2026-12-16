@@ -83,6 +83,13 @@ SSML_MARKUP = re.compile(r"<[^>]*>")
 # Private URI the "amazon:" prefix is bound to while parsing; it never reaches the output
 AMAZON_NAMESPACE = "urn:alexa:ssml:amazon"
 SSML_PREFIXES = MappingProxyType({AMAZON_NAMESPACE: "amazon", "http://www.w3.org/XML/1998/namespace": "xml"})
+# Amazon Polly voice names are case-sensitive and made of unaccented letters only (Celine, Lea, Mathieu)
+VOICE_NAME = re.compile(r"[A-Za-z]+")
+# Tags Alexa cannot apply to an Amazon Polly voice, replaced by their content when the skill speaks with one;
+# a nested <voice> would switch to another voice
+VOICE_INCOMPATIBLE_TAGS = frozenset({"amazon:domain", "amazon:emotion", "emphasis", "voice"})
+# Envelope the Alexa Skills Kit SDK puts around every speech
+SPEAK_ENVELOPE = re.compile(r"<speak>(.*)</speak>", re.DOTALL)
 
 ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 # Seconds kept to build the Alexa response once Home Assistant has replied
@@ -126,6 +133,15 @@ def load_assist_input_entity() -> str:
     return ""
 
 
+def load_alexa_voice() -> str:
+    """Return the Amazon Polly voice the skill speaks with, or an empty string for Alexa's own voice."""
+    voice = os.environ.get('alexa_voice', "").strip()
+    if voice and not VOICE_NAME.fullmatch(voice):
+        logger.error("Ignoring 'alexa_voice': an Amazon Polly voice name without accents, such as Mathieu, is required.")
+        return ""
+    return voice
+
+
 def read_locale_file(locale: str) -> dict[str, str]:
     """Read the known keys of a locale file; any other key is reported and ignored."""
     entries = {}
@@ -157,6 +173,7 @@ executor = ThreadPoolExecutor(max_workers=5)
 home_assistant_url = load_home_assistant_url()
 apl_document_token = str(uuid.uuid4())
 assist_input_entity = load_assist_input_entity()
+alexa_voice = load_alexa_voice()
 home_assistant_agent_id = os.environ.get('home_assistant_agent_id', None)
 home_assistant_language = os.environ.get('home_assistant_language', None)
 home_assistant_room_recognition = env_flag('home_assistant_room_recognition')
@@ -563,6 +580,22 @@ def ssml_name(name: str) -> str | None:
     namespace, _, local = name[1:].partition("}")
     return f"{SSML_PREFIXES[namespace]}:{local}" if namespace in SSML_PREFIXES else None
 
+def kept_attributes(name: str | None, element: ElementTree.Element) -> dict[str, str] | None:
+    """Return the attributes kept on an SSML tag, or None when the tag must be replaced by its content."""
+    if name not in SSML_TAGS or (alexa_voice and name in VOICE_INCOMPATIBLE_TAGS):
+        return None
+    attributes = {
+        attribute: value
+        for attribute, value in ((ssml_name(key), value) for key, value in element.attrib.items())
+        if attribute in SSML_TAGS[name]
+    }
+    if alexa_voice:
+        # Speechcons and pitch changes only work with Alexa's own voice
+        if name == "say-as" and attributes.get("interpret-as") == "interjection":
+            return None
+        attributes.pop("pitch", None)
+    return attributes
+
 def render_ssml(element: ElementTree.Element) -> str:
     """
     Serialize the content of a parsed SSML element.
@@ -572,13 +605,10 @@ def render_ssml(element: ElementTree.Element) -> str:
     parts = [escape(element.text or "")]
     for child in element:
         name, content = ssml_name(child.tag), render_ssml(child)
-        if name in SSML_TAGS:
-            attributes = "".join(
-                f" {attribute}={quoteattr(value)}"
-                for attribute, value in ((ssml_name(key), value) for key, value in child.attrib.items())
-                if attribute in SSML_TAGS[name]
-            )
-            content = f"<{name}{attributes}>{content}</{name}>" if content else f"<{name}{attributes}/>"
+        attributes = kept_attributes(name, child)
+        if attributes is not None:
+            markup = "".join(f" {attribute}={quoteattr(value)}" for attribute, value in attributes.items())
+            content = f"<{name}{markup}>{content}</{name}>" if content else f"<{name}{markup}/>"
         parts.append(content + escape(child.tail or ""))
     return "".join(parts)
 
@@ -699,4 +729,20 @@ sb.add_request_handler(CancelOrStopIntentHandler())
 sb.add_request_handler(SessionEndedRequestHandler())
 sb.add_request_handler(CanFulfillIntentRequestHandler())
 sb.add_exception_handler(CatchAllExceptionHandler())
-lambda_handler = sb.lambda_handler()
+skill_handler = sb.lambda_handler()
+
+
+def apply_voice(response: dict) -> None:
+    """Have every speech of a serialized response, reprompt included, spoken by the configured voice."""
+    for speech in (response.get("outputSpeech"), (response.get("reprompt") or {}).get("outputSpeech")):
+        envelope = SPEAK_ENVELOPE.fullmatch(speech.get("ssml", "")) if speech and speech.get("type") == "SSML" else None
+        if envelope and envelope.group(1).strip():
+            speech["ssml"] = f"<speak><voice name={quoteattr(alexa_voice)}>{envelope.group(1)}</voice></speak>"
+
+
+def lambda_handler(event, context):
+    """Entry point of the Lambda function; responses built by error handlers get the voice too."""
+    envelope = skill_handler(event, context)
+    if alexa_voice and envelope:
+        apply_voice(envelope.get("response") or {})
+    return envelope
