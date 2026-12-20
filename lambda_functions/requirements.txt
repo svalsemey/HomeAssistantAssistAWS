@@ -7,7 +7,7 @@
 ask-sdk-core==1.19.0 \
     --hash=sha256:4d964c96d6dc4d10a5f3064de4e1d5f2afbc0c1cb021cf35b66d842a29e74170 \
     --hash=sha256:a2acb4c7e08d08c299a4b9d2e8c46a8b6448bb594ad05ac2febd2f7bb9d1f922
-    # via -r lambda_functions/requirements.in
+    # via -r requirements.in
 ask-sdk-model==1.82.0 \
     --hash=sha256:97b12f23744a7dccc8f87298710407acd20fea3f6ce3adfd18412928973116da \
     --hash=sha256:fc0b905b4c8cd6a71282445d5536fabb400717409dce3732229397b656af8615
@@ -194,9 +194,9 @@ charset-normalizer==3.5.3 \
     --hash=sha256:fcb17f1d40c38912a2cdb56ea47aadac3527cd0b06fe24f3a0c4896febbea063 \
     --hash=sha256:fd0341b9dea133d187d7c5a2cd7e21ae6449a7b68ea8c2454f9cf77def11ec1b
     # via requests
-idna==3.21 \
-    --hash=sha256:13c8b14853c5c336eaab526f3390817e9c8fcd8fa175abdd1a7480a5c94f99cb \
-    --hash=sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
+idna==3.22 \
+    --hash=sha256:136575f565152762663bf6bd8c7f11b78fc2e31c9b7bc2305c5a7bc61b7788ed \
+    --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
     # via requests
 python-dateutil==4.0.0 \
     --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c \
@@ -206,7 +206,7 @@ requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0 \
     --hash=sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
     # via
-    #   -r lambda_functions/requirements.in
+    #   -r requirements.in
     #   ask-sdk-core
 six==1.17.0 \
     --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274 \
